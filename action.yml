@@ -22,6 +22,10 @@ inputs:
     description: 'Fail the workflow step if any scanned SAP object is not released for ABAP Cloud (true/false).'
     required: false
     default: 'false'
+  fail-on-dynamic:
+    description: 'Fail the workflow step if any unverifiable dynamic ABAP call or dynamic SQL table target is detected (true/false).'
+    required: false
+    default: 'false'
   max-objects:
     description: 'Maximum number of unique SAP objects to evaluate per run (1–50).'
     required: false
@@ -46,6 +50,8 @@ outputs:
     description: 'Number of unreleased/deprecated objects with an official SAP cloud successor.'
   not-released-count:
     description: 'Number of objects not released with no published successor.'
+  dynamic-calls-count:
+    description: 'Number of unverifiable dynamic ABAP calls or dynamic SQL table targets detected.'
   report-url:
     description: 'Direct link to view the batch in the ERP Preflight Bulk Clean Core Checker.'
 

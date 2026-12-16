@@ -1,6 +1,6 @@
 # SAP S/4HANA Clean Core Check — GitHub Action
 
-[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-v1.0.0-blue?logo=github)](https://github.com/marketplace/actions/sap-s-4hana-clean-core-check)
+[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-v1.1.0-blue?logo=github)](https://github.com/marketplace/actions/sap-s-4hana-clean-core-check)
 
 [![SAP Clean Core: MARA](https://erppreflight.com/api/badge/clean-core/mara.svg)](https://erppreflight.com/en/sap/clean-core/mara)
 [![SAP Clean Core: BAPI_BILLINGDOC_GETDETAIL](https://erppreflight.com/api/badge/clean-core/bapi-billingdoc-getdetail.svg)](https://erppreflight.com/en/sap/clean-core/bapi-billingdoc-getdetail)
@@ -55,7 +55,8 @@ jobs:
 1. **Aggregate Clean Core Score (%)** across all extracted standard SAP tables, BAPIs, function modules, classes, and CDS views.
 2. **Official SAP Cloudification Repository verdicts** (`RELEASED`, `SUCCESSOR_AVAILABLE`, `CONCEPT_AVAILABLE`, `NOT_RELEASED_NO_SUCCESSOR`) pinned to an immutable Knowledge Snapshot SHA-256.
 3. **Exact Cloud Successors & Migration Guides** (for example: `MARA` → [`I_PRODUCT`](https://erppreflight.com/en/sap/clean-core/i-product), `BAPI_BILLINGDOC_GETDETAIL` → [`I_BILLINGDOCUMENT`](https://erppreflight.com/en/sap/clean-core/i-billingdocument), `BSEG` → [`I_OPERATIONALACCTGDOCITEM`](https://erppreflight.com/en/sap/clean-core/i-operationalacctgdocitem)).
-4. **GitHub Actions PR Annotations** (`::warning` / `::error`) + Markdown Job Summary table.
+4. **Unverifiable Dynamic Calls & Dynamic SQL (`CLEAN_CORE_DYNAMIC_CALL_UNVERIFIABLE`)** — flags dynamic targets that cannot be verified statically (`CALL FUNCTION lv_name`, `CALL FUNCTION |...|` templates, `SELECT ... FROM (lv_tab)`, `JOIN`/`UPDATE`/`MODIFY`/`INSERT`/`DELETE FROM (lv_tab)`, dynamic `CALL METHOD` / `->(lv_meth)( )`, `CREATE OBJECT ... TYPE (lv_cls)`, `SUBMIT`/`PERFORM (lv_name)`) as file-and-line PR warnings (or a hard gate with `fail-on-dynamic: 'true'`).
+5. **GitHub Actions PR Annotations** (`::warning` / `::error`) + Markdown Job Summary table.
 
 ---
 
@@ -69,6 +70,7 @@ jobs:
 | `objects-file` | `""` | Optional TXT/CSV file of SAP object keys (one per line or comma-separated) |
 | `min-clean-core-score` | `0` | Minimum Clean Core percentage (`0`–`100`) required to pass (`0` = report only) |
 | `fail-on-unreleased` | `false` | Set to `'true'` to fail the job whenever any unreleased SAP object is found |
+| `fail-on-dynamic` | `false` | Set to `'true'` to fail the job whenever any unverifiable dynamic call or dynamic SQL table target is found |
 | `max-objects` | `50` | Maximum unique SAP objects to evaluate per run (`1`–`50`) |
 
 ### Outputs
@@ -80,6 +82,7 @@ jobs:
 | `released-count` | Officially released ABAP Cloud objects (Tier 1) |
 | `successor-available-count` | Unreleased objects with an official SAP successor |
 | `not-released-count` | Unreleased objects with no published successor |
+| `dynamic-calls-count` | Unverifiable dynamic ABAP calls / dynamic SQL table targets flagged for manual review |
 | `report-url` | Interactive [Bulk Clean Core Checker](https://erppreflight.com/en/tools/clean-core-lookup#bulk-check) URL |
 
 ---

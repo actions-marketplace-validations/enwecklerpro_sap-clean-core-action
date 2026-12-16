@@ -1,6 +1,6 @@
 {
   "name": "sap-clean-core-action",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Free GitHub Action to check ABAP / abapGit repositories against the official SAP Cloudification Repository for S/4HANA Clean Core & ABAP Cloud compliance.",
   "type": "module",
   "private": true,

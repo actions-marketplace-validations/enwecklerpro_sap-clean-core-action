@@ -145,11 +145,189 @@ export function parseObjectList(raw) {
   return [...found];
 }
 
-/** Recursively walk directory and extract unique SAP objects (capped at maxObjects). */
-export function scanWorkspace({ targetPath = '.', objectsFile = '', maxObjects = 50 }) {
+/** Mask single-quoted, backtick, and string-template literals while preserving line numbers. */
+function maskAbapLiterals(code) {
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === "'" || ch === '`') {
+      const q = ch;
+      out += q;
+      i++;
+      while (i < code.length) {
+        if (code[i] === q) {
+          if (code[i + 1] === q) {
+            out += '  ';
+            i += 2;
+          } else {
+            out += q;
+            i++;
+            break;
+          }
+        } else {
+          out += code[i] === '\n' ? '\n' : ' ';
+          i++;
+        }
+      }
+    } else if (ch === '|') {
+      out += '|';
+      i++;
+      let hasInterp = false;
+      let innerLen = 0;
+      while (i < code.length && code[i] !== '|') {
+        if (code[i] === '\\' && i + 1 < code.length) {
+          innerLen += 2;
+          i += 2;
+          continue;
+        }
+        if (code[i] === '{') hasInterp = true;
+        if (code[i] === '\n') {
+          out += ' '.repeat(innerLen) + '\n';
+          innerLen = 0;
+        } else {
+          innerLen++;
+        }
+        i++;
+      }
+      if (hasInterp && innerLen >= 2) {
+        out += '{}' + ' '.repeat(innerLen - 2);
+      } else {
+        out += ' '.repeat(innerLen);
+      }
+      if (code[i] === '|') {
+        out += '|';
+        i++;
+      }
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+const OPERAND = '[A-Za-z_<][A-Za-z0-9_>/<-]*';
+const DYNAMIC_RULES = [
+  {
+    kind: 'CALL_FUNCTION',
+    // CALL FUNCTION lv_name, CALL FUNCTION ls-fm, CALL FUNCTION <fs>, CALL FUNCTION (lv_name)
+    re: new RegExp(`\\bCALL\\s+FUNCTION\\s+(?:\\(\\s*(${OPERAND})\\s*\\)|(${OPERAND}))(?=\\s|$|\\.|,)`, 'gi'),
+    target: (m) => m[1] || m[2],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'CALL_FUNCTION',
+    // CALL FUNCTION |BAPI_{ lv_suffix }| (masked as |{}   |)
+    re: /\bCALL\s+FUNCTION\s+(\|\{\}[^|\n]*\|)/gi,
+    target: () => '<string-template>',
+    rejectKeywords: false,
+  },
+  {
+    kind: 'DYNAMIC_SQL',
+    // SELECT ... FROM (lv_tab), JOIN (lv_tab), DELETE FROM (lv_tab), FROM DATABASE (lv_tab)
+    re: new RegExp(`\\b(?:DELETE\\s+FROM|FROM\\s+DATABASE|FROM|JOIN)\\s*\\(\\s*(${OPERAND})\\s*\\)`, 'gi'),
+    target: (m) => m[1],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'DYNAMIC_SQL',
+    // UPDATE (lv_tab) SET|FROM|CLIENT|CONNECTION|TABLE, MODIFY (lv_tab) FROM|CLIENT|CONNECTION|TABLE
+    re: new RegExp(`\\b(?:UPDATE|MODIFY)\\s*\\(\\s*(${OPERAND})\\s*\\)(?=\\s*(?:SET|FROM|CLIENT|CONNECTION|TABLE|\\.|,|$))`, 'gi'),
+    target: (m) => m[1],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'DYNAMIC_SQL',
+    // INSERT INTO (lv_tab) or INSERT (lv_tab) FROM|VALUES|CLIENT|CONNECTION|TABLE
+    re: new RegExp(`\\bINSERT\\s+(?:INTO\\s*\\(\\s*(${OPERAND})\\s*\\)|\\(\\s*(${OPERAND})\\s*\\)(?=\\s*(?:VALUES|FROM|CLIENT|CONNECTION|TABLE|\\.|,|$)))`, 'gi'),
+    target: (m) => m[1] || m[2],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'CALL_METHOD',
+    // CALL METHOD (lv_cls)=>(lv_meth), CALL METHOD lo_obj->(lv_meth), CALL METHOD (lv_meth)
+    re: new RegExp(`\\bCALL\\s+METHOD\\s+(?:[A-Za-z0-9_<>/-]+(?:=>|->))?\\(\\s*(${OPERAND})\\s*\\)(?:(?:=>|->)\\(\\s*(${OPERAND})\\s*\\))?`, 'gi'),
+    target: (m) => (m[2] ? `${m[1]}=>${m[2]}` : m[1]),
+    rejectKeywords: true,
+  },
+  {
+    kind: 'CALL_METHOD',
+    // Functional dynamic method call: lo_obj->(lv_meth)( ) or zcl_foo=>(lv_meth)( )
+    re: new RegExp(`(?:=>|->)\\(\\s*(${OPERAND})\\s*\\)\\s*\\(`, 'gi'),
+    target: (m) => m[1],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'CREATE_OBJECT',
+    // CREATE OBJECT lo_ref TYPE (lv_class)
+    re: new RegExp(`\\bCREATE\\s+OBJECT\\s+[A-Za-z0-9_<>/-]+\\s+TYPE\\s*\\(\\s*(${OPERAND})\\s*\\)`, 'gi'),
+    target: (m) => m[1],
+    rejectKeywords: true,
+  },
+  {
+    kind: 'SUBMIT_PERFORM',
+    // SUBMIT (lv_prog), PERFORM (lv_form), PERFORM sub IN PROGRAM (lv_prog)
+    re: new RegExp(`\\b(?:SUBMIT|PERFORM(?:\\s+[A-Za-z0-9_/-]+\\s+IN\\s+PROGRAM)?)\\s*\\(\\s*(${OPERAND})\\s*\\)`, 'gi'),
+    target: (m) => m[1],
+    rejectKeywords: true,
+  },
+];
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+/**
+ * Detect dynamic ABAP call / OpenSQL table targets whose runtime values cannot be
+ * verified statically against the SAP Cloudification Repository.
+ */
+export function extractDynamicCallsFromAbap(source, file = '') {
+  const rawLines = source.split(/\r?\n/);
+  const stripped = stripAbapComments(source);
+  const masked = maskAbapLiterals(stripped);
+  const seen = new Set();
+  const findings = [];
+
+  for (const rule of DYNAMIC_RULES) {
+    rule.re.lastIndex = 0;
+    let m;
+    while ((m = rule.re.exec(masked)) !== null) {
+      const target = rule.target(m)?.trim();
+      if (!target) continue;
+      if (rule.rejectKeywords && ABAP_KEYWORDS.has(target.toUpperCase())) continue;
+      // Avoid double-matching the `FROM (` inside `DELETE FROM (lv_tab)`
+      const line = lineNumberAt(masked, m.index);
+      const dedupeKey = `${line}:${rule.kind}:${target.toUpperCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const snippet = (rawLines[line - 1] ?? m[0]).trim().replace(/\s+/g, ' ').slice(0, 140);
+      findings.push({
+        rule: 'CLEAN_CORE_DYNAMIC_CALL_UNVERIFIABLE',
+        kind: rule.kind,
+        file,
+        line,
+        target,
+        snippet,
+      });
+    }
+  }
+
+  findings.sort((a, b) => a.line - b.line || a.kind.localeCompare(b.kind) || a.target.localeCompare(b.target));
+  return findings;
+}
+
+/** Recursively walk directory and extract unique SAP objects (capped at maxObjects) and dynamic calls. */
+export function scanWorkspace({ targetPath = '.', objectsFile = '', maxObjects = 50, maxDynamicCalls = 200 }) {
   const cap = Math.min(Math.max(Number(maxObjects) || 50, 1), 50);
+  const dynamicCap = Math.min(Math.max(Number(maxDynamicCalls) || 200, 0), 500);
   const objects = new Set();
   const scannedFiles = [];
+  const dynamicCalls = [];
 
   if (objectsFile) {
     const full = path.resolve(objectsFile);
@@ -159,19 +337,19 @@ export function scanWorkspace({ targetPath = '.', objectsFile = '', maxObjects =
       objects.add(obj);
       if (objects.size >= cap) break;
     }
-    return { objects: [...objects], scannedFiles };
+    return { objects: [...objects], scannedFiles, dynamicCalls };
   }
 
   const root = path.resolve(targetPath);
   const walk = (entryPath) => {
-    if (objects.size >= cap) return;
+    if (objects.size >= cap && dynamicCalls.length >= dynamicCap) return;
     const stat = fs.statSync(entryPath);
     if (stat.isDirectory()) {
       const base = path.basename(entryPath);
       if (IGNORED_DIRS.has(base)) return;
       for (const child of fs.readdirSync(entryPath).sort()) {
         walk(path.join(entryPath, child));
-        if (objects.size >= cap) return;
+        if (objects.size >= cap && dynamicCalls.length >= dynamicCap) return;
       }
       return;
     }
@@ -180,16 +358,22 @@ export function scanWorkspace({ targetPath = '.', objectsFile = '', maxObjects =
     // Skip README/license/test fixture noise when auto-scanning a whole repo
     if (LIST_EXTENSIONS.has(ext) && stat.size > 200_000) return;
     const content = fs.readFileSync(entryPath, 'utf8');
-    const extracted = ABAP_EXTENSIONS.has(ext) ? extractObjectsFromAbap(content) : [];
-    if (extracted.length > 0) {
+    if (!ABAP_EXTENSIONS.has(ext)) return;
+    const extracted = objects.size < cap ? extractObjectsFromAbap(content) : [];
+    const dyn = dynamicCalls.length < dynamicCap ? extractDynamicCallsFromAbap(content, entryPath) : [];
+    if (extracted.length > 0 || dyn.length > 0) {
       scannedFiles.push(entryPath);
       for (const obj of extracted) {
+        if (objects.size >= cap) break;
         objects.add(obj);
-        if (objects.size >= cap) return;
+      }
+      for (const d of dyn) {
+        if (dynamicCalls.length >= dynamicCap) break;
+        dynamicCalls.push(d);
       }
     }
   };
 
   walk(root);
-  return { objects: [...objects], scannedFiles };
+  return { objects: [...objects], scannedFiles, dynamicCalls };
 }
