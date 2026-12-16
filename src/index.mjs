@@ -1,5 +1,46 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { scanWorkspace } from './scanner.mjs';
+
+function escapeProp(value) {
+  return String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/:/g, '%3A').replace(/,/g, '%2C');
+}
+
+function escapeData(value) {
+  return String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+function escapeCell(value) {
+  return String(value).replace(/\|/g, '\\|').replace(/`/g, "'");
+}
+
+function toRelPath(file) {
+  if (!file) return '';
+  const rel = path.isAbsolute(file) ? path.relative(process.cwd(), file) : file;
+  return rel.replace(/\\/g, '/');
+}
+
+export function buildDynamicCallsSection(dynamicCalls) {
+  if (!dynamicCalls || dynamicCalls.length === 0) return [];
+  const shown = dynamicCalls.slice(0, 30);
+  const lines = [
+    '',
+    `### Unverifiable Dynamic Targets (${dynamicCalls.length} — Manual Review)`,
+    '',
+    'Dynamic ABAP targets cannot be verified statically against the SAP Cloudification Repository (`CLEAN_CORE_DYNAMIC_CALL_UNVERIFIABLE`). Replace with static calls or enforce an explicit allow-list alongside ATC / ABAP Cloud runtime checks.',
+    '',
+    '| Location | Kind | Target | Snippet |',
+    '| --- | --- | --- | --- |',
+  ];
+  for (const d of shown) {
+    const loc = d.file ? `\`${escapeCell(toRelPath(d.file))}:${d.line}\`` : `Line ${d.line}`;
+    lines.push(`| ${loc} | \`${d.kind}\` | \`${escapeCell(d.target)}\` | \`${escapeCell(d.snippet)}\` |`);
+  }
+  if (dynamicCalls.length > shown.length) {
+    lines.push('', `> _+${dynamicCalls.length - shown.length} additional dynamic target(s) omitted from this summary._`);
+  }
+  return lines;
+}
 
 function getInput(name, fallback = '') {
   const envKey = `INPUT_${name.replace(/ /g, '_').toUpperCase()}`;
@@ -19,7 +60,7 @@ function appendSummary(markdown) {
   fs.appendFileSync(summaryPath, `${markdown}\n`, 'utf8');
 }
 
-export function buildSummaryMarkdown(result, objects, appUrl) {
+export function buildSummaryMarkdown(result, objects, appUrl, dynamicCalls = []) {
   const base = appUrl.replace(/\/+$/, '');
   const s = result.summary;
   const bulkUrl = `${base}/en/tools/clean-core-lookup?bulk=${encodeURIComponent(objects.join(','))}#bulk-check`;
@@ -34,6 +75,7 @@ export function buildSummaryMarkdown(result, objects, appUrl) {
     `| Successor Available | ${s.successorAvailableCount} |`,
     `| Not Released (No Successor) | ${s.notReleasedCount} |`,
     `| Not in SAP Cloudification Repository | ${s.unknownCount} |`,
+    `| Unverifiable Dynamic Calls / SQL | ${dynamicCalls.length} |`,
     '',
     `### Evaluated Objects (showing ${result.items.length} of ${s.totalChecked})`,
     '',
@@ -59,6 +101,8 @@ export function buildSummaryMarkdown(result, objects, appUrl) {
     );
   }
 
+  lines.push(...buildDynamicCallsSection(dynamicCalls));
+
   lines.push('');
   if (result.lockedCount > 0) {
     lines.push(
@@ -83,21 +127,47 @@ export async function run() {
   const objectsFile = getInput('objects-file', '');
   const minScore = Number(getInput('min-clean-core-score', '0')) || 0;
   const failOnUnreleased = getInput('fail-on-unreleased', 'false').toLowerCase() === 'true';
+  const failOnDynamic = getInput('fail-on-dynamic', 'false').toLowerCase() === 'true';
   const maxObjects = Number(getInput('max-objects', '50')) || 50;
   const apiUrl = getInput('api-url', 'https://api.erppreflight.com').replace(/\/+$/, '');
   const appUrl = getInput('app-url', 'https://erppreflight.com').replace(/\/+$/, '');
 
-  const { objects, scannedFiles } = scanWorkspace({ targetPath, objectsFile, maxObjects });
-  console.log(`Scanned ${scannedFiles.length} file(s); extracted ${objects.length} unique SAP object reference(s).`);
+  const { objects, scannedFiles, dynamicCalls = [] } = scanWorkspace({ targetPath, objectsFile, maxObjects });
+  console.log(
+    `Scanned ${scannedFiles.length} file(s); extracted ${objects.length} unique static SAP object reference(s) and ${dynamicCalls.length} unverifiable dynamic target(s).`
+  );
+
+  const emitDynamicWarnings = () => {
+    for (const d of dynamicCalls.slice(0, 50)) {
+      const rel = toRelPath(d.file);
+      const loc = rel ? `file=${escapeProp(rel)},line=${d.line},` : '';
+      const msg = `Dynamic ${d.kind} target (${d.target}) cannot be verified statically against the SAP Cloudification Repository. Prefer a static call or an explicit allow-list plus ATC / ABAP Cloud runtime checks.`;
+      console.log(`::warning ${loc}title=SAP Clean Core (${d.rule})::${escapeData(msg)}`);
+    }
+    if (dynamicCalls.length > 50) {
+      console.log(`::warning title=SAP Clean Core (CLEAN_CORE_DYNAMIC_CALL_UNVERIFIABLE)::${dynamicCalls.length - 50} additional dynamic target(s) omitted from annotations.`);
+    }
+  };
 
   if (objects.length === 0) {
-    console.log('No standard SAP object references found. Skipping Clean Core API check.');
+    console.log('No static standard SAP object references found. Skipping Clean Core API check.');
+    emitDynamicWarnings();
     setOutput('clean-core-percent', 100);
     setOutput('total-checked', 0);
     setOutput('released-count', 0);
     setOutput('successor-available-count', 0);
     setOutput('not-released-count', 0);
+    setOutput('dynamic-calls-count', dynamicCalls.length);
     setOutput('report-url', `${appUrl}/en/tools/clean-core-lookup#bulk-check`);
+    if (dynamicCalls.length > 0) {
+      appendSummary(
+        ['## SAP S/4HANA Clean Core Check (ERP Preflight)', '', 'No static standard SAP object references were found.', ...buildDynamicCallsSection(dynamicCalls)].join('\n')
+      );
+    }
+    if (failOnDynamic && dynamicCalls.length > 0) {
+      console.error(`::error::Clean Core gate failed: ${dynamicCalls.length} unverifiable dynamic target(s) detected.`);
+      process.exitCode = 1;
+    }
     return;
   }
 
@@ -132,18 +202,26 @@ export async function run() {
     }
   }
 
+  emitDynamicWarnings();
+
   setOutput('clean-core-percent', s.cleanCorePercent);
   setOutput('total-checked', s.totalChecked);
   setOutput('released-count', s.releasedCount);
   setOutput('successor-available-count', s.successorAvailableCount);
   setOutput('not-released-count', s.notReleasedCount);
+  setOutput('dynamic-calls-count', dynamicCalls.length);
   setOutput('report-url', reportUrl);
 
-  appendSummary(buildSummaryMarkdown(data, objects, appUrl));
+  appendSummary(buildSummaryMarkdown(data, objects, appUrl, dynamicCalls));
 
   const unreleasedTotal = s.successorAvailableCount + s.notReleasedCount;
   if (failOnUnreleased && unreleasedTotal > 0) {
     console.error(`::error::Clean Core gate failed: ${unreleasedTotal} unreleased SAP object(s) detected.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (failOnDynamic && dynamicCalls.length > 0) {
+    console.error(`::error::Clean Core gate failed: ${dynamicCalls.length} unverifiable dynamic target(s) detected.`);
     process.exitCode = 1;
     return;
   }
