@@ -103,7 +103,9 @@ Replace `mara` with any lower-case hyphenated SAP object slug (e.g. `bseg`, `bap
 
 This free Action checks up to 50 SAP object references against the SAP Cloudification Repository. For full enterprise preflight audits—including **ABAP AST scanning across unlimited files, OPD/BRFplus output determination, Adobe Forms XDP bindings, Fiori 403 root cause, CTS transport dependencies, Migration Cockpit load validation, and SHA-256 PDF/Excel audit reports**—see:
 
-- **[Try the Free Bulk Clean Core Checker (Web)](https://erppreflight.com/en/tools/clean-core-lookup#bulk-check)**
+- **[Inspect 7 Live SAP Failure Scenarios & What-If Simulation (No Login Required)](https://erppreflight.com/en/demo)**
+- **[Try the Free Bulk Clean Core Checker (Web, up to 50 Objects)](https://erppreflight.com/en/tools/clean-core-lookup#bulk-check)**
+- **[Plans & Single-Project Audit Pass (Starter €29/mo · Pro €99/mo · Invoice/PO for Partners)](https://erppreflight.com/en/pricing)**
 - **[View a Sample Preflight Audit Report (HTML/PDF)](https://api.erppreflight.com/api/v1/public/tools/sample-report?locale=en)**
 - **[Full CI/CD Integration Guide (CLI, GitHub Actions, GitLab CI)](https://erppreflight.com/en/docs/ci-integration)**
 - **[SAP S/4HANA Clean Core & Cloud Successor Cheatsheet (66 objects)](https://github.com/enwecklerpro/sap-s4hana-clean-core-cheatsheet)**
